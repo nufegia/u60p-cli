@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""u60p — ZTE U60 Pro mobile hotspot CLI.
+
+Usage:
+  ./u60p config --password "your-password"
+  ./u60p status
+  ./u60p status --json
+  ./u60p clients
+  ./u60p wifi show
+  ./u60p usage
+  ./u60p network
+  ./u60p device info
+  ./u60p device reboot
+"""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import click
+import httpx
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+console = Console()
+
+# ── config ──────────────────────────────────────────────────
+
+CONFIG_DIR = Path.home() / ".config" / "u60p"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+
+
+def config_load():
+    if CONFIG_FILE.exists():
+        with open(CONFIG_FILE) as f:
+            return json.load(f)
+    return {"router_ip": "192.168.0.1", "password": ""}
+
+
+def config_save(cfg):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(cfg, f, indent=2)
+
+
+# ── client ──────────────────────────────────────────────────
+
+EMPTY_STOK = "00000000000000000000000000000000"
+
+
+class Client:
+    def __init__(self, router_ip="192.168.0.1", password=""):
+        self.router_ip = router_ip
+        self.password = password
+        self._stok = EMPTY_STOK
+        self._request_id = 0
+        self._http = httpx.Client(timeout=10)
+
+    def login(self):
+        info = self._ubus_raw("zwrt_web", "web_login_info", {})
+        salt = info["zte_web_sault"]
+        h1 = hashlib.sha256(self.password.encode()).hexdigest().upper()
+        h2 = hashlib.sha256((h1 + salt).encode()).hexdigest().upper()
+        result = self._ubus_raw("zwrt_web", "web_login", {"password": h2})
+        if result.get("result") != 0:
+            raise RuntimeError(f"Login failed: {result}")
+        self._stok = result["ubus_rpc_session"]
+
+    def call(self, module, method, params=None):
+        if params is None:
+            params = {}
+        result = self._ubus_raw(module, method, params)
+        if isinstance(result, dict) and "error" in result:
+            if result["error"].get("code") == -32002:
+                self._stok = EMPTY_STOK
+                self.login()
+                result = self._ubus_raw(module, method, params)
+        return result
+
+    def _ubus_raw(self, module, method, params):
+        self._request_id += 1
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._request_id,
+            "method": "call",
+            "params": [self._stok, module, method, params],
+        }
+        resp = self._http.post(
+            f"http://{self.router_ip}/ubus/",
+            json=payload,
+            headers={"Z-Mode": "0"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if "result" in data:
+            inner = data["result"]
+            if isinstance(inner, list) and len(inner) >= 2:
+                return inner[1]
+        if "error" in data:
+            return data
+        return data
+
+    def close(self):
+        self._http.close()
+
+
+# ── helpers ─────────────────────────────────────────────────
+
+def _get_client():
+    cfg = config_load()
+    if not cfg.get("password"):
+        raise click.UsageError(
+            "Password not configured. Run:\n"
+            '  ./u60p config --password "your-password"'
+        )
+    c = Client(router_ip=cfg["router_ip"], password=cfg["password"])
+    c.login()
+    return c
+
+
+def _speed(val):
+    v = int(val) if val else 0
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.1f} MB/s"
+    if v >= 1_000:
+        return f"{v / 1_000:.1f} KB/s"
+    return f"{v} B/s"
+
+
+def _bytes(val):
+    if val >= 1_000_000_000:
+        return f"{val / 1_000_000_000:.2f} GB"
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.2f} MB"
+    if val >= 1_000:
+        return f"{val / 1_000:.2f} KB"
+    return f"{val} B"
+
+
+def _time(seconds):
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60}s"
+    h = s // 3600
+    m = (s % 3600) // 60
+    return f"{h}h {m}m"
+
+
+# ── CLI ─────────────────────────────────────────────────────
+
+@click.group()
+def main():
+    """u60p — ZTE U60 Pro mobile hotspot CLI."""
+
+
+@main.command("config")
+@click.option("--router-ip", default="192.168.0.1", help="Router IP address")
+@click.option("--password", "-p", help="Admin password")
+@click.option("--show", "show_config", is_flag=True, help="Show current config")
+def config_cmd(router_ip, password, show_config):
+    """Manage configuration."""
+    if show_config:
+        cfg = config_load()
+        cfg["password"] = "***" if cfg.get("password") else "(not set)"
+        console.print_json(json.dumps(cfg, indent=2))
+        return
+    if password:
+        cfg = config_load()
+        cfg["router_ip"] = router_ip
+        cfg["password"] = password
+        config_save(cfg)
+        console.print("[green]Configuration saved.[/green]")
+    else:
+        cfg = config_load()
+        cfg["password"] = "***" if cfg.get("password") else "(not set)"
+        console.print_json(json.dumps(cfg, indent=2))
+
+
+@main.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def status(as_json):
+    """Show device overview: signal, network, data usage."""
+    cl = _get_client()
+    try:
+        results = {
+            "network": cl.call("zte_nwinfo_api", "nwinfo_get_netinfo"),
+            "usage": cl.call("zwrt_data", "get_wwandst", {
+                "source_module": "web", "cid": 1, "type": 4
+            }),
+            "sim": cl.call("zwrt_zte_mdm.api", "get_sim_info"),
+            "client_count": cl.call("zwrt_router.api", "router_get_user_list_num"),
+            "wlan": cl.call("zwrt_wlan", "report"),
+        }
+        if as_json:
+            console.print_json(json.dumps(results, indent=2, ensure_ascii=False))
+            return
+
+        net = results["network"]
+        usage = results["usage"]
+        sim = results["sim"]
+        cnt = results["client_count"]
+        wlan = results["wlan"]
+
+        table = Table(title="U60 Pro Status", show_header=False, padding=(0, 1))
+        table.add_column("Key", style="bold", width=16)
+        table.add_column("Value")
+
+        table.add_row("Signal", f"{net.get('signalbar', '0')} bars")
+        table.add_row("Network", net.get("network_type", "N/A"))
+        table.add_row("Operator", net.get("network_provider_fullname", "N/A"))
+        table.add_row("SIM", sim.get("modem_main_state", "N/A") or "ready")
+
+        dl = _speed(usage.get("real_rx_speed", "0"))
+        ul = _speed(usage.get("real_tx_speed", "0"))
+        table.add_row("Download", dl)
+        table.add_row("Upload", ul)
+
+        table.add_row("Monthly DL", _bytes(int(usage.get("month_rx_bytes", 0))))
+        table.add_row("Monthly UL", _bytes(int(usage.get("month_tx_bytes", 0))))
+
+        total = int(cnt.get("wireless_num", 0)) + int(cnt.get("lan_num", 0))
+        table.add_row("Clients", str(total))
+
+        table.add_row("WiFi", "On" if wlan.get("wifi_onoff") == "1" else "Off")
+        table.add_row("SSID (2.4G)", wlan.get("main2g_ssid", "N/A"))
+        table.add_row("SSID (5G)", wlan.get("main5g_ssid", "N/A"))
+
+        bat = sim.get("bat_percent", None)
+        if bat:
+            table.add_row("Battery", f"{bat}%")
+
+        console.print(table)
+    finally:
+        cl.close()
+
+
+# ── device ──────────────────────────────────────────────────
+
+@main.group()
+def device():
+    """Device management."""
+
+
+@device.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def info(as_json):
+    """Show detailed device information."""
+    cl = _get_client()
+    try:
+        sim = cl.call("zwrt_zte_mdm.api", "get_sim_info")
+        if as_json:
+            console.print_json(json.dumps(sim, indent=2, ensure_ascii=False))
+            return
+        console.print(Panel.fit(
+            f"[bold]IMEI:[/bold] {sim.get('imei', 'N/A')}  "
+            f"[bold]IMSI:[/bold] {sim.get('sim_imsi', 'N/A')}  "
+            f"[bold]ICCID:[/bold] {sim.get('sim_iccid', 'N/A')}  "
+            f"[bold]Version:[/bold] {sim.get('integrate_version', 'N/A')}"
+        ))
+    finally:
+        cl.close()
+
+
+@device.command()
+@click.confirmation_option(prompt="Are you sure you want to reboot the device?")
+def reboot():
+    """Restart the device."""
+    cl = _get_client()
+    try:
+        cl.call("zwrt_mc.device.manager", "device_reset", {
+            "moduleName": "web", "resetFlag": 0
+        })
+        console.print("[yellow]Device is restarting...[/yellow]")
+    finally:
+        cl.close()
+
+
+# ── wifi ────────────────────────────────────────────────────
+
+@main.group()
+def wifi():
+    """WiFi settings."""
+
+
+@wifi.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def show(as_json):
+    """Show WiFi configuration."""
+    cl = _get_client()
+    try:
+        result = cl.call("zwrt_wlan", "iface_report")
+        if as_json:
+            console.print_json(json.dumps(result, indent=2, ensure_ascii=False))
+            return
+
+        table = Table(title="WiFi Configuration")
+        table.add_column("Band", style="bold")
+        table.add_column("SSID")
+        table.add_column("Auth Mode")
+        table.add_column("Status")
+
+        for iface in result.get("ifaces", []):
+            name = iface.get("section_name", "")
+            st = "On" if iface.get("disabled", "0") == "0" else "Off"
+            table.add_row(name, iface.get("ssid", ""), iface.get("encryption", ""), st)
+        console.print(table)
+    finally:
+        cl.close()
+
+
+# ── clients ─────────────────────────────────────────────────
+
+@main.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def clients(as_json):
+    """List connected devices."""
+    cl = _get_client()
+    try:
+        cnt = cl.call("zwrt_router.api", "router_get_user_list_num")
+        total = int(cnt.get("wireless_num", 0))
+
+        if total == 0:
+            console.print_json('{"devices":[]}') if as_json else console.print("No connected devices.")
+            return
+
+        per_page = 5
+        pages = (total + per_page - 1) // per_page
+        all_devs = []
+
+        for p in range(pages):
+            start = p * per_page + 1
+            end = min(start + per_page - 1, total)
+            page = cl.call("zwrt_router.api", "router_wireless_access_list", {
+                "start_id": start, "end_id": end
+            })
+            for dev in page.get("wireless_access_list_info", []):
+                all_devs.append({
+                    "hostname": dev.get("hostname", ""),
+                    "mac": dev.get("mac_address", ""),
+                    "ip": dev.get("ip_address", ""),
+                    "interface": dev.get("interface_type", ""),
+                    "access_time": dev.get("access_time", ""),
+                })
+
+        if as_json:
+            console.print_json(json.dumps({"devices": all_devs}, indent=2, ensure_ascii=False))
+            return
+
+        table = Table(title=f"Connected Devices ({len(all_devs)})")
+        table.add_column("Hostname", style="bold")
+        table.add_column("IP Address")
+        table.add_column("MAC Address")
+        table.add_column("Interface")
+        for dev in all_devs:
+            table.add_row(dev["hostname"] or "(unknown)", dev["ip"], dev["mac"], dev["interface"])
+        console.print(table)
+    finally:
+        cl.close()
+
+
+# ── usage ───────────────────────────────────────────────────
+
+@main.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def usage(as_json):
+    """Show data usage statistics."""
+    cl = _get_client()
+    try:
+        data = cl.call("zwrt_data", "get_wwandst", {
+            "source_module": "web", "cid": 1, "type": 4
+        })
+        if as_json:
+            console.print_json(json.dumps(data, indent=2, ensure_ascii=False))
+            return
+
+        table = Table(title="Data Usage")
+        table.add_column("Metric", style="bold")
+        table.add_column("Value")
+
+        table.add_row("Download speed", _speed(data.get("real_rx_speed", "0")))
+        table.add_row("Upload speed", _speed(data.get("real_tx_speed", "0")))
+        table.add_row("Session DL", _bytes(int(data.get("real_rx_bytes", 0))))
+        table.add_row("Session UL", _bytes(int(data.get("real_tx_bytes", 0))))
+        table.add_row("Session time", _time(int(data.get("real_time", 0))))
+        table.add_row("Monthly DL", _bytes(int(data.get("month_rx_bytes", 0))))
+        table.add_row("Monthly UL", _bytes(int(data.get("month_tx_bytes", 0))))
+        table.add_row("Monthly time", _time(int(data.get("month_time", 0))))
+
+        console.print(table)
+    finally:
+        cl.close()
+
+
+# ── network ─────────────────────────────────────────────────
+
+@main.command()
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def network(as_json):
+    """Show network information."""
+    cl = _get_client()
+    try:
+        data = cl.call("zte_nwinfo_api", "nwinfo_get_netinfo")
+        sim = cl.call("zwrt_zte_mdm.api", "get_sim_info")
+
+        if as_json:
+            console.print_json(json.dumps(
+                {"network": data, "sim": sim}, indent=2, ensure_ascii=False
+            ))
+            return
+
+        table = Table(title="Network Info")
+        table.add_column("Metric", style="bold")
+        table.add_column("Value")
+        table.add_row("Network type", data.get("network_type", "N/A"))
+        table.add_row("Signal", f"{data.get('signalbar', '0')} bars")
+        table.add_row("Operator", data.get("network_provider_fullname", "N/A"))
+        table.add_row("Roaming", "Yes" if data.get("simcard_roam") == "International" else "No")
+        table.add_row("CA Status", "Active" if data.get("lteca_state") == "1" else "Inactive")
+        table.add_row("Modem state", sim.get("modem_main_state", "N/A") or "ready")
+        if data.get("rmcc"):
+            table.add_row("MCC/MNC", f"{data.get('rmcc','')}/{data.get('rmnc','')}")
+        console.print(table)
+    finally:
+        cl.close()
+
+
+if __name__ == "__main__":
+    main()
