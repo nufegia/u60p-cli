@@ -1,62 +1,97 @@
 # u60p-cli
 
-Command-line tool for managing the **ZTE U60 Pro** mobile hotspot (随身 WiFi).  
-Provides an AI-agent-friendly `--json` output mode.
+CLI tool for the **ZTE U60 Pro** mobile hotspot (随身 WiFi).  
+Every command supports `--json` for AI agent consumption.
 
-> Powered by reverse-engineering the OpenWRT/ubus JSON-RPC API used by the stock web admin panel.
+Tested on **macOS**. Requires Python 3.9+.
 
-## Quick Start
+## Install
 
 ```bash
-pip install click httpx rich
-chmod +x bin/u60p
-./bin/u60p config --password "your-admin-password"
-./bin/u60p status
+chmod +x install.sh && ./install.sh
 ```
 
-Optionally install to PATH: `cp bin/u60p /usr/local/bin/`
+This copies `bin/u60p-cli` to `/usr/local/bin/u60p-cli`. To install elsewhere:
 
-## Commands
+```bash
+PREFIX=/opt/homebrew ./install.sh
+```
 
-| Command | Description |
-|---------|-------------|
-| `u60p status` | Device overview: signal, network, data usage, clients |
-| `u60p status --json` | Same as above, structured JSON for AI agents |
-| `u60p clients` | List connected devices (hostname, IP, MAC) |
-| `u60p clients --json` | JSON output |
-| `u60p wifi show` | WiFi SSID, encryption, status per band |
-| `u60p wifi show --json` | JSON output |
-| `u60p usage` | Real-time speeds, session/monthly data totals |
-| `u60p network` | Operator, signal bars, roaming, carrier aggregation |
-| `u60p device info` | IMEI, IMSI, ICCID, firmware version |
-| `u60p device reboot` | Restart the device (confirmation required) |
-| `u60p config --password "xxx"` | Save credentials to `~/.config/u60p/config.json` |
-| `u60p config --show` | Display current config |
+## Usage
 
-## How It Works
+First, save your router password:
 
-The ZTE U60 Pro runs an OpenWRT-based system with a JSON-RPC 2.0 API at `/ubus/`.  
-Authentication uses `SHA256(SHA256(password) + salt)`.  
-The session token (`ubus_rpc_session`) is valid for 300 seconds and auto-refreshed on expiry.
+```bash
+u60p-cli config --password "your-admin-password"
+```
 
-API methods discovered (all under the `/ubus/` endpoint):
+Then run any command:
 
-| Module | Method | Purpose |
+```bash
+u60p-cli status                # Human-readable dashboard
+u60p-cli status --json         # JSON for AI agents
+u60p-cli clients               # Connected devices
+u60p-cli clients --json        # JSON device list
+u60p-cli wifi show             # WiFi config per band
+u60p-cli usage                 # Data usage stats
+u60p-cli network               # Network / signal / operator
+u60p-cli device info           # IMEI / IMSI / ICCID
+u60p-cli device reboot         # Restart (asks for confirmation)
+u60p-cli config --show         # View saved config
+```
+
+## JSON output
+
+Every read command accepts `--json`. Output goes to stdout as valid JSON.  
+Example for an AI agent:
+
+```bash
+u60p-cli status --json | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['network']['signalbar'])"
+```
+
+## Configuration
+
+Stored at `~/.config/u60p-cli/config.json`:
+
+```json
+{"router_ip": "192.168.0.1", "password": "your-password"}
+```
+
+Change the router IP if yours is different:
+
+```bash
+u60p-cli config --router-ip 192.168.1.1 --password "your-password"
+```
+
+## Requirements
+
+- Python 3.9+
+- Dependencies: `click`, `httpx`, `rich` (auto-installed by `install.sh`)
+- Network access to the router (default `192.168.0.1`)
+
+## Supported devices
+
+- **ZTE U60 Pro** (MU5250, UFI, `PASSWORD_ENCODE_SHA256=2` firmware)
+- Other ZTE hotspots sharing the same `zwrt_web` / ubus API may work
+
+## How it works
+
+The router runs an OpenWRT-based system exposing a JSON-RPC 2.0 API at `/ubus/`.  
+Authentication: `SHA256(SHA256(password) + salt)`.  
+Session tokens are valid for 300 seconds and auto-refreshed.
+
+Key API endpoints:
+
+| Module | Method | Used by |
 |--------|--------|---------|
-| `zwrt_web` | `web_login_info` / `web_login` | Authentication |
-| `zte_nwinfo_api` | `nwinfo_get_netinfo` | Network type, signal, operator |
-| `zwrt_data` | `get_wwandst` | Data usage statistics |
-| `zwrt_zte_mdm.api` | `get_sim_info` | SIM, IMEI, battery |
-| `zwrt_wlan` | `iface_report` / `report` | WiFi configuration and status |
-| `zwrt_router.api` | `router_wireless_access_list` | Connected device list |
-| `zwrt_router.api` | `router_get_user_list_num` | Device count |
-| `zwrt_router.api` | `router_get_status` | WAN connection status |
-| `zwrt_mc.device.manager` | `device_reset` | Reboot |
-
-## Supported Devices
-
-- ZTE U60 Pro (MU5250, UFI, firmware with `PASSWORD_ENCODE_SHA256=2`)
-- Other ZTE mobile hotspots using the same `zwrt_web` ubus API may work with minor adjustments
+| `zwrt_web` | `web_login_info`, `web_login` | Authentication |
+| `zte_nwinfo_api` | `nwinfo_get_netinfo` | `status`, `network` |
+| `zwrt_data` | `get_wwandst` | `status`, `usage` |
+| `zwrt_zte_mdm.api` | `get_sim_info` | `status`, `device info` |
+| `zwrt_wlan` | `iface_report`, `report` | `status`, `wifi show` |
+| `zwrt_router.api` | `router_wireless_access_list` | `clients` |
+| `zwrt_router.api` | `router_get_user_list_num` | `clients` |
+| `zwrt_mc.device.manager` | `device_reset` | `device reboot` |
 
 ## License
 
