@@ -17,6 +17,8 @@ u60p-cli config --password "your-admin-password"
 
 The router is at `192.168.0.1` by default. Config lives at `~/.config/u60p-cli/config.json`.
 
+CLI commands serialize router management sessions with a local lock at `~/.config/u60p-cli/session.lock`. Multiple agents on the same Mac/user can call `u60p-cli` at the same time; their router logins will be queued instead of racing.
+
 ## Commands
 
 ### Status overview
@@ -118,5 +120,6 @@ echo "yes" | u60p-cli device reboot
 ## Error handling
 
 - If the command fails with `UsageError: Password not configured`, run `u60p-cli config --password "xxx"`
+- If login fails with a message mentioning overlapping management sessions, wait and retry; it may be a router-side session collision or lockout, not necessarily a wrong password.
 - If the router is unreachable, check that you are connected to the WiFi hotspot network
 - Session tokens auto-refresh on expiry (300s). The client handles this transparently.

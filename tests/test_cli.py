@@ -36,6 +36,7 @@ class U60pCliTest(unittest.TestCase):
         root = Path(self.tmp.name)
         self.cli.CONFIG_DIR = root / ".config" / "u60p-cli"
         self.cli.CONFIG_FILE = self.cli.CONFIG_DIR / "config.json"
+        self.cli.LOCK_FILE = self.cli.CONFIG_DIR / "session.lock"
         self.cli.LEGACY_CONFIG_FILE = root / ".config" / "u60p" / "config.json"
 
     def tearDown(self):
@@ -107,6 +108,65 @@ class U60pCliTest(unittest.TestCase):
 
         self.assertEqual(client.call("protected", "method"), {"ok": True})
         self.assertEqual(client._stok, "fresh")
+
+    def test_login_failure_raises_helpful_error(self):
+        class FakeHttp:
+            def post(self, url, json, headers):
+                module = json["params"][1]
+                method = json["params"][2]
+                if module == "zwrt_web" and method == "web_login_info":
+                    return Response({"result": [0, {"zte_web_sault": "salt"}]})
+                if module == "zwrt_web" and method == "web_login":
+                    return Response({
+                        "result": [0, {
+                            "result": 1,
+                            "msg": "login fail.",
+                            "login_fail_num": 4,
+                        }]
+                    })
+                raise AssertionError(f"unexpected call {module}.{method}")
+
+            def close(self):
+                pass
+
+        client = self.cli.Client(password="secret")
+        client._http = FakeHttp()
+
+        with self.assertRaises(self.cli.LoginError) as ctx:
+            client.login()
+
+        self.assertIn("overlapping management sessions", str(ctx.exception))
+        self.assertIn("4 failed login attempt", str(ctx.exception))
+
+    def test_get_client_reports_login_failure_without_traceback(self):
+        class FakeClient:
+            def __init__(self, router_ip, password):
+                self._session_lock = None
+
+            def login(self):
+                raise self_cli.LoginError({
+                    "result": 1,
+                    "msg": "login fail.",
+                    "login_fail_num": 2,
+                })
+
+            def close(self):
+                if self._session_lock is not None:
+                    self._session_lock.release()
+                    self._session_lock = None
+
+        self_cli = self.cli
+        self.cli.config_save({"router_ip": "192.168.0.1", "password": "secret"})
+        original_client = self.cli.Client
+        self.cli.Client = FakeClient
+        try:
+            result = CliRunner().invoke(self.cli.main, ["status"])
+        finally:
+            self.cli.Client = original_client
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("overlapping management sessions", result.output)
+        self.assertNotIn("Traceback", result.output)
 
 
 if __name__ == "__main__":

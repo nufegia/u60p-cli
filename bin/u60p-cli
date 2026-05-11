@@ -17,6 +17,7 @@ Usage:
 import hashlib
 import json
 import os
+import fcntl
 from pathlib import Path
 
 import click
@@ -26,12 +27,13 @@ from rich.panel import Panel
 from rich.table import Table
 
 console = Console()
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 # ── config ──────────────────────────────────────────────────
 
 CONFIG_DIR = Path.home() / ".config" / "u60p-cli"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+LOCK_FILE = CONFIG_DIR / "session.lock"
 LEGACY_CONFIG_FILE = Path.home() / ".config" / "u60p" / "config.json"
 
 
@@ -66,6 +68,41 @@ class UbusError(RuntimeError):
         super().__init__(f"ubus call failed with status {status}: {payload}")
 
 
+class LoginError(RuntimeError):
+    def __init__(self, result):
+        self.result = result
+        super().__init__(_login_error_message(result))
+
+
+class RouterSessionLock:
+    def __init__(self):
+        self._fh = None
+
+    def acquire(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = open(LOCK_FILE, "w")
+        fcntl.flock(self._fh, fcntl.LOCK_EX)
+        return self
+
+    def release(self):
+        if self._fh is None:
+            return
+        fcntl.flock(self._fh, fcntl.LOCK_UN)
+        self._fh.close()
+        self._fh = None
+
+
+def _login_error_message(result):
+    msg = result.get("msg", "login failed") if isinstance(result, dict) else str(result)
+    fail_num = result.get("login_fail_num") if isinstance(result, dict) else None
+    suffix = f" Router reports {fail_num} failed login attempt(s)." if fail_num is not None else ""
+    return (
+        f"Login failed: {msg}.{suffix}\n"
+        "The password may be wrong, or the router may be rejecting overlapping "
+        "management sessions. Wait a moment and try again."
+    )
+
+
 class Client:
     def __init__(self, router_ip="192.168.0.1", password=""):
         self.router_ip = router_ip
@@ -73,6 +110,7 @@ class Client:
         self._stok = EMPTY_STOK
         self._request_id = 0
         self._http = httpx.Client(timeout=10)
+        self._session_lock = None
 
     def login(self):
         info = self._ubus_raw("zwrt_web", "web_login_info", {})
@@ -81,7 +119,7 @@ class Client:
         h2 = hashlib.sha256((h1 + salt).encode()).hexdigest().upper()
         result = self._ubus_raw("zwrt_web", "web_login", {"password": h2})
         if result.get("result") != 0:
-            raise RuntimeError(f"Login failed: {result}")
+            raise LoginError(result)
         self._stok = result["ubus_rpc_session"]
 
     def call(self, module, method, params=None):
@@ -128,7 +166,12 @@ class Client:
         return data
 
     def close(self):
-        self._http.close()
+        try:
+            self._http.close()
+        finally:
+            if self._session_lock is not None:
+                self._session_lock.release()
+                self._session_lock = None
 
 
 # ── helpers ─────────────────────────────────────────────────
@@ -155,8 +198,17 @@ def _get_client():
             "Password not configured. Run:\n"
             '  u60p-cli config --password "your-password"'
         )
+    lock = RouterSessionLock().acquire()
     c = Client(router_ip=cfg["router_ip"], password=cfg["password"])
-    c.login()
+    c._session_lock = lock
+    try:
+        c.login()
+    except LoginError as exc:
+        c.close()
+        raise click.ClickException(str(exc)) from exc
+    except Exception:
+        c.close()
+        raise
     return c
 
 
