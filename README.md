@@ -9,12 +9,12 @@ Provides an AI-agent-friendly `--json` output mode.
 
 ```bash
 pip install click httpx rich
-chmod +x u60p
-./u60p config --password "your-admin-password"
-./u60p status
+chmod +x bin/u60p
+./bin/u60p config --password "your-admin-password"
+./bin/u60p status
 ```
 
-Optionally install to PATH: `cp u60p /usr/local/bin/`
+Optionally install to PATH: `cp bin/u60p /usr/local/bin/`
 
 ## Commands
 
