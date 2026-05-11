@@ -1,7 +1,7 @@
 # u60p-cli
 
-CLI tool for the **ZTE U60 Pro** mobile hotspot (随身 WiFi).  
-Every command supports `--json` for AI agent consumption.
+CLI tool for the **ZTE U60 Pro** mobile hotspot (随身 WiFi).
+Read commands support `--json` for AI agent consumption.
 
 Tested on **macOS**. Requires Python 3.9+.
 
@@ -11,7 +11,7 @@ Tested on **macOS**. Requires Python 3.9+.
 chmod +x install.sh && ./install.sh
 ```
 
-This copies `bin/u60p-cli` to `~/.local/bin/u60p-cli`. To install elsewhere:
+This installs Python dependencies for your user account and copies `bin/u60p-cli` to `~/.local/bin/u60p-cli`. To install the executable elsewhere:
 
 ```bash
 PREFIX=/usr/local/bin ./install.sh
@@ -31,6 +31,8 @@ First, save your router password:
 u60p-cli config --password "your-admin-password"
 ```
 
+The password is stored locally in a config file readable only by your user account.
+
 Then run any command:
 
 ```bash
@@ -44,11 +46,12 @@ u60p-cli network               # Network / signal / operator
 u60p-cli device info           # IMEI / IMSI / ICCID
 u60p-cli device reboot         # Restart (asks for confirmation)
 u60p-cli config --show         # View saved config
+u60p-cli version               # Show CLI version
 ```
 
 ## JSON output
 
-Every read command accepts `--json`. Output goes to stdout as valid JSON.  
+Every read command accepts `--json`. Output goes to stdout as valid JSON.
 Example for an AI agent:
 
 ```bash
@@ -57,7 +60,7 @@ u60p-cli status --json | python3 -c "import sys,json; d=json.load(sys.stdin); pr
 
 ## Configuration
 
-Stored at `~/.config/u60p-cli/config.json`:
+Stored at `~/.config/u60p-cli/config.json` with file mode `0600`:
 
 ```json
 {"router_ip": "192.168.0.1", "password": "your-password"}
@@ -66,13 +69,14 @@ Stored at `~/.config/u60p-cli/config.json`:
 Change the router IP if yours is different:
 
 ```bash
-u60p-cli config --router-ip 192.168.1.1 --password "your-password"
+u60p-cli config --router-ip 192.168.1.1
+u60p-cli config --password "your-password"
 ```
 
 ## Requirements
 
 - Python 3.9+
-- Dependencies: `click`, `httpx`, `rich` (auto-installed by `install.sh`)
+- Dependencies: `click`, `httpx`, `rich` (listed in `requirements.txt` and installed by `install.sh`)
 - Network access to the router (default `192.168.0.1`)
 
 ## Supported devices
@@ -82,8 +86,8 @@ u60p-cli config --router-ip 192.168.1.1 --password "your-password"
 
 ## How it works
 
-The router runs an OpenWRT-based system exposing a JSON-RPC 2.0 API at `/ubus/`.  
-Authentication: `SHA256(SHA256(password) + salt)`.  
+The router runs an OpenWRT-based system exposing a JSON-RPC 2.0 API at `/ubus/`.
+Authentication: `SHA256(SHA256(password) + salt)`.
 Session tokens are valid for 300 seconds and auto-refreshed.
 
 Key API endpoints:
@@ -101,7 +105,7 @@ Key API endpoints:
 
 ## AI agent integration
 
-A [skill file](skills/u60p.md) is provided for Claude Code and Codex.  
+A [skill file](skills/u60p-cli/SKILL.md) is provided for Claude Code and Codex.
 Point your agent to `skills/u60p-cli/SKILL.md` to teach it how to use this CLI.
 
 ## License

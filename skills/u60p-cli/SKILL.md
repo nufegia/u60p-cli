@@ -15,7 +15,7 @@ The CLI must be installed and configured before use:
 u60p-cli config --password "your-admin-password"
 ```
 
-The router is at `192.168.0.1` by default. Config lives at `~/.config/u60p/config.json`.
+The router is at `192.168.0.1` by default. Config lives at `~/.config/u60p-cli/config.json`.
 
 ## Commands
 
@@ -84,6 +84,13 @@ u60p-cli device info --json # Full SIM/modem details
 
 ```bash
 u60p-cli device reboot      # Prompts for confirmation
+```
+
+### Version
+
+```bash
+u60p-cli version            # Show CLI version
+u60p-cli --version          # Show CLI version
 ```
 
 ## Common patterns for AI agents

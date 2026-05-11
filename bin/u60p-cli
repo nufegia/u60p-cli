@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""u60p — ZTE U60 Pro mobile hotspot CLI.
+"""u60p-cli — ZTE U60 Pro mobile hotspot CLI.
 
 Usage:
-  ./u60p config --password "your-password"
-  ./u60p status
-  ./u60p status --json
-  ./u60p clients
-  ./u60p wifi show
-  ./u60p usage
-  ./u60p network
-  ./u60p device info
-  ./u60p device reboot
+  u60p-cli config --password "your-password"
+  u60p-cli status
+  u60p-cli status --json
+  u60p-cli clients
+  u60p-cli wifi show
+  u60p-cli usage
+  u60p-cli network
+  u60p-cli device info
+  u60p-cli device reboot
+  u60p-cli version
 """
 
 import hashlib
 import json
-import sys
+import os
 from pathlib import Path
 
 import click
@@ -25,29 +26,44 @@ from rich.panel import Panel
 from rich.table import Table
 
 console = Console()
+__version__ = "0.1.0"
 
 # ── config ──────────────────────────────────────────────────
 
-CONFIG_DIR = Path.home() / ".config" / "u60p"
+CONFIG_DIR = Path.home() / ".config" / "u60p-cli"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+LEGACY_CONFIG_FILE = Path.home() / ".config" / "u60p" / "config.json"
 
 
 def config_load():
     if CONFIG_FILE.exists():
         with open(CONFIG_FILE) as f:
             return json.load(f)
+    if LEGACY_CONFIG_FILE.exists():
+        with open(LEGACY_CONFIG_FILE) as f:
+            return json.load(f)
     return {"router_ip": "192.168.0.1", "password": ""}
 
 
 def config_save(cfg):
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_FILE, "w") as f:
+    fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.chmod(CONFIG_FILE, 0o600)
 
 
 # ── client ──────────────────────────────────────────────────
 
 EMPTY_STOK = "00000000000000000000000000000000"
+
+
+class UbusError(RuntimeError):
+    def __init__(self, status, payload=None):
+        self.status = status
+        self.payload = payload
+        super().__init__(f"ubus call failed with status {status}: {payload}")
 
 
 class Client:
@@ -71,13 +87,14 @@ class Client:
     def call(self, module, method, params=None):
         if params is None:
             params = {}
-        result = self._ubus_raw(module, method, params)
-        if isinstance(result, dict) and "error" in result:
-            if result["error"].get("code") == -32002:
-                self._stok = EMPTY_STOK
-                self.login()
-                result = self._ubus_raw(module, method, params)
-        return result
+        try:
+            return self._ubus_raw(module, method, params)
+        except UbusError as exc:
+            if exc.status != 6:
+                raise
+            self._stok = EMPTY_STOK
+            self.login()
+            return self._ubus_raw(module, method, params)
 
     def _ubus_raw(self, module, method, params):
         self._request_id += 1
@@ -96,10 +113,18 @@ class Client:
         data = resp.json()
         if "result" in data:
             inner = data["result"]
-            if isinstance(inner, list) and len(inner) >= 2:
-                return inner[1]
+            if isinstance(inner, list):
+                status = inner[0] if inner else None
+                payload = inner[1] if len(inner) >= 2 else None
+                if status != 0:
+                    raise UbusError(status, payload)
+                return payload if len(inner) >= 2 else {}
+            return inner
         if "error" in data:
-            return data
+            error = data["error"]
+            if isinstance(error, dict) and error.get("code") == -32002:
+                raise UbusError(6, error)
+            raise RuntimeError(f"JSON-RPC error: {error}")
         return data
 
     def close(self):
@@ -108,12 +133,27 @@ class Client:
 
 # ── helpers ─────────────────────────────────────────────────
 
+def _print_json(data):
+    click.echo(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _to_int(val, default=0):
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_dict(val):
+    return val if isinstance(val, dict) else {}
+
+
 def _get_client():
     cfg = config_load()
     if not cfg.get("password"):
         raise click.UsageError(
             "Password not configured. Run:\n"
-            '  ./u60p config --password "your-password"'
+            '  u60p-cli config --password "your-password"'
         )
     c = Client(router_ip=cfg["router_ip"], password=cfg["password"])
     c.login()
@@ -121,7 +161,7 @@ def _get_client():
 
 
 def _speed(val):
-    v = int(val) if val else 0
+    v = _to_int(val)
     if v >= 1_000_000:
         return f"{v / 1_000_000:.1f} MB/s"
     if v >= 1_000:
@@ -130,17 +170,18 @@ def _speed(val):
 
 
 def _bytes(val):
-    if val >= 1_000_000_000:
-        return f"{val / 1_000_000_000:.2f} GB"
-    if val >= 1_000_000:
-        return f"{val / 1_000_000:.2f} MB"
-    if val >= 1_000:
-        return f"{val / 1_000:.2f} KB"
-    return f"{val} B"
+    v = _to_int(val)
+    if v >= 1_000_000_000:
+        return f"{v / 1_000_000_000:.2f} GB"
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.2f} MB"
+    if v >= 1_000:
+        return f"{v / 1_000:.2f} KB"
+    return f"{v} B"
 
 
 def _time(seconds):
-    s = int(seconds)
+    s = _to_int(seconds)
     if s < 60:
         return f"{s}s"
     if s < 3600:
@@ -153,31 +194,35 @@ def _time(seconds):
 # ── CLI ─────────────────────────────────────────────────────
 
 @click.group()
+@click.version_option(__version__, prog_name="u60p-cli")
 def main():
-    """u60p — ZTE U60 Pro mobile hotspot CLI."""
+    """u60p-cli — ZTE U60 Pro mobile hotspot CLI."""
+
+
+@main.command()
+def version():
+    """Show version information."""
+    click.echo(f"u60p-cli {__version__}")
 
 
 @main.command("config")
-@click.option("--router-ip", default="192.168.0.1", help="Router IP address")
+@click.option("--router-ip", help="Router IP address")
 @click.option("--password", "-p", help="Admin password")
 @click.option("--show", "show_config", is_flag=True, help="Show current config")
 def config_cmd(router_ip, password, show_config):
     """Manage configuration."""
-    if show_config:
-        cfg = config_load()
-        cfg["password"] = "***" if cfg.get("password") else "(not set)"
-        console.print_json(json.dumps(cfg, indent=2))
+    cfg = config_load()
+    if show_config or (router_ip is None and password is None):
+        shown = dict(cfg)
+        shown["password"] = "***" if shown.get("password") else "(not set)"
+        _print_json(shown)
         return
-    if password:
-        cfg = config_load()
+    if router_ip is not None:
         cfg["router_ip"] = router_ip
+    if password is not None:
         cfg["password"] = password
-        config_save(cfg)
-        console.print("[green]Configuration saved.[/green]")
-    else:
-        cfg = config_load()
-        cfg["password"] = "***" if cfg.get("password") else "(not set)"
-        console.print_json(json.dumps(cfg, indent=2))
+    config_save(cfg)
+    console.print("[green]Configuration saved.[/green]")
 
 
 @main.command()
@@ -187,16 +232,16 @@ def status(as_json):
     cl = _get_client()
     try:
         results = {
-            "network": cl.call("zte_nwinfo_api", "nwinfo_get_netinfo"),
-            "usage": cl.call("zwrt_data", "get_wwandst", {
+            "network": _to_dict(cl.call("zte_nwinfo_api", "nwinfo_get_netinfo")),
+            "usage": _to_dict(cl.call("zwrt_data", "get_wwandst", {
                 "source_module": "web", "cid": 1, "type": 4
-            }),
-            "sim": cl.call("zwrt_zte_mdm.api", "get_sim_info"),
-            "client_count": cl.call("zwrt_router.api", "router_get_user_list_num"),
-            "wlan": cl.call("zwrt_wlan", "report"),
+            })),
+            "sim": _to_dict(cl.call("zwrt_zte_mdm.api", "get_sim_info")),
+            "client_count": _to_dict(cl.call("zwrt_router.api", "router_get_user_list_num")),
+            "wlan": _to_dict(cl.call("zwrt_wlan", "report")),
         }
         if as_json:
-            console.print_json(json.dumps(results, indent=2, ensure_ascii=False))
+            _print_json(results)
             return
 
         net = results["network"]
@@ -214,22 +259,20 @@ def status(as_json):
         table.add_row("Operator", net.get("network_provider_fullname", "N/A"))
         table.add_row("SIM", sim.get("modem_main_state", "N/A") or "ready")
 
-        dl = _speed(usage.get("real_rx_speed", "0"))
-        ul = _speed(usage.get("real_tx_speed", "0"))
-        table.add_row("Download", dl)
-        table.add_row("Upload", ul)
+        table.add_row("Download", _speed(usage.get("real_rx_speed", "0")))
+        table.add_row("Upload", _speed(usage.get("real_tx_speed", "0")))
 
-        table.add_row("Monthly DL", _bytes(int(usage.get("month_rx_bytes", 0))))
-        table.add_row("Monthly UL", _bytes(int(usage.get("month_tx_bytes", 0))))
+        table.add_row("Monthly DL", _bytes(usage.get("month_rx_bytes", 0)))
+        table.add_row("Monthly UL", _bytes(usage.get("month_tx_bytes", 0)))
 
-        total = int(cnt.get("wireless_num", 0)) + int(cnt.get("lan_num", 0))
+        total = _to_int(cnt.get("wireless_num", 0)) + _to_int(cnt.get("lan_num", 0))
         table.add_row("Clients", str(total))
 
         table.add_row("WiFi", "On" if wlan.get("wifi_onoff") == "1" else "Off")
         table.add_row("SSID (2.4G)", wlan.get("main2g_ssid", "N/A"))
         table.add_row("SSID (5G)", wlan.get("main5g_ssid", "N/A"))
 
-        bat = sim.get("bat_percent", None)
+        bat = sim.get("bat_percent")
         if bat:
             table.add_row("Battery", f"{bat}%")
 
@@ -251,9 +294,9 @@ def info(as_json):
     """Show detailed device information."""
     cl = _get_client()
     try:
-        sim = cl.call("zwrt_zte_mdm.api", "get_sim_info")
+        sim = _to_dict(cl.call("zwrt_zte_mdm.api", "get_sim_info"))
         if as_json:
-            console.print_json(json.dumps(sim, indent=2, ensure_ascii=False))
+            _print_json(sim)
             return
         console.print(Panel.fit(
             f"[bold]IMEI:[/bold] {sim.get('imei', 'N/A')}  "
@@ -292,9 +335,9 @@ def show(as_json):
     """Show WiFi configuration."""
     cl = _get_client()
     try:
-        result = cl.call("zwrt_wlan", "iface_report")
+        result = _to_dict(cl.call("zwrt_wlan", "iface_report"))
         if as_json:
-            console.print_json(json.dumps(result, indent=2, ensure_ascii=False))
+            _print_json(result)
             return
 
         table = Table(title="WiFi Configuration")
@@ -320,11 +363,11 @@ def clients(as_json):
     """List connected devices."""
     cl = _get_client()
     try:
-        cnt = cl.call("zwrt_router.api", "router_get_user_list_num")
-        total = int(cnt.get("wireless_num", 0))
+        cnt = _to_dict(cl.call("zwrt_router.api", "router_get_user_list_num"))
+        total = _to_int(cnt.get("wireless_num", 0))
 
         if total == 0:
-            console.print_json('{"devices":[]}') if as_json else console.print("No connected devices.")
+            _print_json({"devices": []}) if as_json else console.print("No connected devices.")
             return
 
         per_page = 5
@@ -334,9 +377,9 @@ def clients(as_json):
         for p in range(pages):
             start = p * per_page + 1
             end = min(start + per_page - 1, total)
-            page = cl.call("zwrt_router.api", "router_wireless_access_list", {
+            page = _to_dict(cl.call("zwrt_router.api", "router_wireless_access_list", {
                 "start_id": start, "end_id": end
-            })
+            }))
             for dev in page.get("wireless_access_list_info", []):
                 all_devs.append({
                     "hostname": dev.get("hostname", ""),
@@ -347,7 +390,7 @@ def clients(as_json):
                 })
 
         if as_json:
-            console.print_json(json.dumps({"devices": all_devs}, indent=2, ensure_ascii=False))
+            _print_json({"devices": all_devs})
             return
 
         table = Table(title=f"Connected Devices ({len(all_devs)})")
@@ -370,11 +413,11 @@ def usage(as_json):
     """Show data usage statistics."""
     cl = _get_client()
     try:
-        data = cl.call("zwrt_data", "get_wwandst", {
+        data = _to_dict(cl.call("zwrt_data", "get_wwandst", {
             "source_module": "web", "cid": 1, "type": 4
-        })
+        }))
         if as_json:
-            console.print_json(json.dumps(data, indent=2, ensure_ascii=False))
+            _print_json(data)
             return
 
         table = Table(title="Data Usage")
@@ -383,12 +426,12 @@ def usage(as_json):
 
         table.add_row("Download speed", _speed(data.get("real_rx_speed", "0")))
         table.add_row("Upload speed", _speed(data.get("real_tx_speed", "0")))
-        table.add_row("Session DL", _bytes(int(data.get("real_rx_bytes", 0))))
-        table.add_row("Session UL", _bytes(int(data.get("real_tx_bytes", 0))))
-        table.add_row("Session time", _time(int(data.get("real_time", 0))))
-        table.add_row("Monthly DL", _bytes(int(data.get("month_rx_bytes", 0))))
-        table.add_row("Monthly UL", _bytes(int(data.get("month_tx_bytes", 0))))
-        table.add_row("Monthly time", _time(int(data.get("month_time", 0))))
+        table.add_row("Session DL", _bytes(data.get("real_rx_bytes", 0)))
+        table.add_row("Session UL", _bytes(data.get("real_tx_bytes", 0)))
+        table.add_row("Session time", _time(data.get("real_time", 0)))
+        table.add_row("Monthly DL", _bytes(data.get("month_rx_bytes", 0)))
+        table.add_row("Monthly UL", _bytes(data.get("month_tx_bytes", 0)))
+        table.add_row("Monthly time", _time(data.get("month_time", 0)))
 
         console.print(table)
     finally:
@@ -403,13 +446,11 @@ def network(as_json):
     """Show network information."""
     cl = _get_client()
     try:
-        data = cl.call("zte_nwinfo_api", "nwinfo_get_netinfo")
-        sim = cl.call("zwrt_zte_mdm.api", "get_sim_info")
+        data = _to_dict(cl.call("zte_nwinfo_api", "nwinfo_get_netinfo"))
+        sim = _to_dict(cl.call("zwrt_zte_mdm.api", "get_sim_info"))
 
         if as_json:
-            console.print_json(json.dumps(
-                {"network": data, "sim": sim}, indent=2, ensure_ascii=False
-            ))
+            _print_json({"network": data, "sim": sim})
             return
 
         table = Table(title="Network Info")
