@@ -102,7 +102,7 @@ Key API endpoints:
 ## AI agent integration
 
 A [skill file](skills/u60p.md) is provided for Claude Code and Codex.  
-Point your agent to `skills/u60p.md` to teach it how to use this CLI.
+Point your agent to `skills/u60p-cli/SKILL.md` to teach it how to use this CLI.
 
 ## License
 
