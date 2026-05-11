@@ -99,6 +99,11 @@ Key API endpoints:
 | `zwrt_router.api` | `router_get_user_list_num` | `clients` |
 | `zwrt_mc.device.manager` | `device_reset` | `device reboot` |
 
+## AI agent integration
+
+A [skill file](skills/u60p.md) is provided for Claude Code and Codex.  
+Point your agent to `skills/u60p.md` to teach it how to use this CLI.
+
 ## License
 
 MIT
