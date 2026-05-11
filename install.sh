@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-DEFAULT_PREFIX="/usr/local"
-BIN_DIR="${PREFIX:-$DEFAULT_PREFIX}/bin"
+DEFAULT_DIR="$HOME/.local/bin"
+BIN_DIR="${PREFIX:-$DEFAULT_DIR}"
 SOURCE="$(cd "$(dirname "$0")" && pwd)/bin/u60p-cli"
 
 echo "==> Installing u60p-cli to $BIN_DIR"

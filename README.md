@@ -11,10 +11,16 @@ Tested on **macOS**. Requires Python 3.9+.
 chmod +x install.sh && ./install.sh
 ```
 
-This copies `bin/u60p-cli` to `/usr/local/bin/u60p-cli`. To install elsewhere:
+This copies `bin/u60p-cli` to `~/.local/bin/u60p-cli`. To install elsewhere:
 
 ```bash
-PREFIX=/opt/homebrew ./install.sh
+PREFIX=/usr/local/bin ./install.sh
+```
+
+Make sure `~/.local/bin` is in your `PATH`. If not, add this to `~/.zshrc`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 ## Usage
